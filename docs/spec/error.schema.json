@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "error.schema.json",
+  "title": "ErrorMsg, schemaVersion 2",
+  "description": "Reports a problem, such as an ambiguous run id filter, without ending the stream. Polling and ticking continue after this message.",
+  "type": "object",
+  "properties": {
+    "v": { "type": "integer", "const": 2 },
+    "type": { "type": "string", "const": "error" },
+    "at": { "type": "string", "description": "RFC 3339 UTC." },
+    "message": { "type": "string" }
+  },
+  "required": ["v", "type", "at", "message"],
+  "additionalProperties": true
+}

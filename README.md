@@ -19,6 +19,24 @@ key, no account, and no service that we run.** `agentop serve` exists for
 screens that cannot reach the disk, a phone over Tailscale for example, but
 even that only *listens* on an address you choose, and defaults to loopback.
 
+## What agentop does not do
+
+- **No network calls, no API key, no account, and no writes to your Claude
+  Code config directory.** The one exception is `agentop serve`, and even that
+  only *listens*. The full detail, including what `agentop pack` writes, is
+  in [Safety](#safety).
+- **Never runs, stops, or alters an agent.** It only reads and displays, so a
+  live workflow and agentop never race each other.
+- **No LLM calls and no AI-generated summaries.** Every label and summary is
+  computed from the transcript by plain rules, so watching a workflow costs no
+  tokens and needs no subscription of its own.
+- **Claude Code only, not a multi-vendor dashboard.** It does not watch Codex,
+  Gemini, or any other agent tool. The started-versus-finished count it relies
+  on is something only Claude Code writes to disk, so adding another vendor
+  would mean guessing instead of reading.
+- **No caching or indexing between runs, not yet.** Every screen is read
+  straight from the files that are there right now.
+
 ## Install
 
 | Platform | Command |
@@ -199,8 +217,10 @@ On the help screen, `?`, `Enter` and `Esc` all close it. `q` and `Ctrl+C` quit
 from anywhere.
 
 The poll interval you set with `+` and `-` applies immediately and is shown on
-the rule at the bottom of the screen, beside the clock. It is not remembered
-between sessions.
+the rule at the bottom of the screen, beside the clock. A [preferences
+file](#preferences-file) can set the interval you start at; `+` and `-` during
+a session never write back to it, so what you set by hand still resets to
+whatever the file, or the built-in default, says next time.
 
 ## Watching a machine you are not sitting at
 
@@ -272,7 +292,7 @@ Every error is a JSON body with an `error` key: 400 for an unparseable
 parameter or an ambiguous run id, 403 for a Host that is not allowed, 404 for a
 run id that matches nothing, 500 when the disk could not be read.
 
-### Two safety rules decide who is answered
+### Three safety rules decide who is answered
 
 It is worth knowing them before you wonder about a 403.
 
@@ -297,6 +317,29 @@ any interface the VM can see, so the machine cannot work it out for itself.
 and sometimes secrets, so `--full` is **refused on any address that is not
 loopback** and there is no flag to override it. Over a network you get the run
 list and the agent states, never the transcripts.
+
+**The third is `--allow-origin`, and it is off unless you name one.** By
+default no page from another origin can read this server, so a tab open on
+some other site cannot read your run list just because it knows the port.
+`--allow-origin` names the pages that may: it exists for the browser view of
+another machine's `agentop serve`, which can then list this machine's runs
+beside its own.
+
+```
+agentop serve --listen 0.0.0.0:8477 --allow-origin http://laptop.local:8477
+```
+
+Every page served from a named origin can read this machine's run list, so
+name only an `agentop serve` you run. Each value has to be exactly an origin,
+`http` or `https`, a host and an optional port: a wildcard, `null`, a path, a
+query or a credential is refused at startup rather than ignored. The other two
+rules still apply, and `--full` is refused whenever `--allow-origin` is set, so
+a page on another machine only ever reads the brief view.
+
+In the browser, the machines list takes the address of each other `serve`.
+Every row then says which machine it came from, and a machine that cannot be
+reached, or that has not named this page's origin, says so on its own line
+without hiding the others.
 
 ### There is no authentication
 
@@ -382,6 +425,9 @@ Every line is one message, and each carries `v`, `type` and `at`:
 | `tick` | the interval elapsed and nothing changed |
 | `gone` | the run being followed disappeared from disk |
 | `error` | the disk could not be read |
+
+A machine-readable JSON Schema for this format, checked against the same
+golden files, is published under [docs/spec/](docs/spec/README.md).
 
 ### Failing a pipeline on a run that went wrong
 
@@ -514,6 +560,13 @@ when stdin is a terminal, so an interactive `agentop watch --ndjson` never
 reads your keyboard. The key missing altogether means an agentop older than
 the channel.
 
+**The stream ends when its stdin does.** With stdin on a pipe or a file,
+`agentop watch --ndjson` stops at the end of stdin, whether or not it reads
+commands from it, because a pipe ends only once whoever started the stream has
+closed it or gone. It also stops when nothing reads its stdout any more, and
+on SIGINT or SIGTERM, within about a second even in the middle of a poll. To
+run it with no input at all, give it `</dev/null`.
+
 Nothing here writes: `select` changes which runs agentop describes and cannot
 run, stop or alter an agent. `agentop serve` offers no such channel at all,
 because its stream goes one way by construction.
@@ -528,6 +581,13 @@ Every document starts with the same envelope:
 renaming one is a breaking change that bumps `v`, and golden files in the
 source repo fail the build if a key changes without that bump. New keys can
 appear without a bump, so decode leniently and ignore what you do not know.
+
+A run's `started`, `results`, `running` and `finished` count logical agents,
+not attempts: a retried agent counts once, under whichever attempt actually
+ran, and `results` includes one that ended with a failed attempt as well as
+one that reported normally. `models` can list an entry with `agents: 0` and a
+nonzero `outTokens`, when that spend belongs only to an attempt a retry
+replaced.
 
 **Piping the bare command does the same as `runs --json`**, so `agentop | jq`
 works without the TUI's escape sequences ending up in the pipe. `--demo` is
@@ -645,6 +705,7 @@ same as a project that has never had one.
 | Variable | Read by | Effect |
 |---|---|---|
 | `AGENTOP_HOME` | every command | the directory searched for `.claude` and `.claude-work`. Defaults to your home directory. This is how you point agentop at a captured directory with no live workflow running |
+| `AGENTOP_CONFIG` | every command | overrides the [preferences file](#preferences-file)'s path, naming it directly instead of the OS default |
 | `GOMEMLIMIT` | every command | the soft heap ceiling. agentop sets 64MiB on itself when this is unset, which is what keeps a long-lived `watch` or `serve` from sitting on a much larger footprint while it idles. Set a larger value if you have far more runs than fit in it, or `off` to remove the ceiling and get Go's default behaviour back |
 
 `AGENTOP_HOME` names the directory that *contains* the config roots, not a
@@ -660,6 +721,43 @@ measurable difference in CPU.
 The installers read three more, `AGENTOP_VERSION`, `AGENTOP_INSTALL_DIR` and
 `AGENTOP_NO_PATH`, which are described under [Install](#install) next to the
 scripts that read them.
+
+### Preferences file
+
+A JSON file sets a starting sort order, attention filter, poll interval and
+scanned roots, read once at launch. agentop never creates, writes or migrates
+it: an absent file is not an error, it means every preference stays at its
+built-in default, the same as for a user who has never heard of the file.
+
+```
+macOS     ~/Library/Application Support/agentop/config.json
+Linux     $XDG_CONFIG_HOME/agentop/config.json, or ~/.config/agentop/config.json
+Windows   %AppData%/agentop/config.json
+```
+
+`AGENTOP_CONFIG` names the file directly, overriding the path above.
+
+| Key | Type | Default | Effect |
+|---|---|---|---|
+| `sort` | `"activity"` \| `"dead"` \| `"duration"` | `"activity"` | the runs-list sort mode the `s` key cycles |
+| `sortReverse` | boolean | `false` | reverse that sort, the `S` key |
+| `attentionOnly` | boolean | `false` | start filtered to agents that need attention, the `f` key |
+| `interval` | duration string, e.g. `"2s"` | `"1s"` | the poll cadence, the same one `-i`/`--interval` sets |
+| `roots` | list of strings | `[".claude", ".claude-work"]` | the config-directory names scanned under `AGENTOP_HOME` |
+
+A flag beats the file, which beats the built-in default. Today that only
+matters for `interval`, the one preference here with a real flag; the other
+four have none, so for them it is file against default. `sort`, `sortReverse`
+and `attentionOnly` are UI-only: they change how the terminal draws the runs
+panel and nothing on the wire, since every machine command already emits
+every field they would sort or filter on. `interval` and `roots` reach
+further, into `watch`, `serve` and every command's own discovery, and the
+`hello` message's own `roots` field reports whatever this file resolved to,
+not the two built-in names.
+
+An unknown key, or a value of the wrong type, is a hard error naming the
+file, the key, and what was expected, since a preferences file is
+hand-edited and a typo is the most likely mistake.
 
 ### Exit codes
 
@@ -679,8 +777,11 @@ agentop: agentop show: no run matches "wf_zz"
 Match on the message rather than on the prefix, since the doubling is an
 accident of two layers each adding one and may be tidied.
 
-`watch` and `serve` shut down cleanly on `SIGINT` and `SIGTERM`, so a consumer
-piping `watch --ndjson` into a file never sees a truncated JSON value.
+`watch` and `serve` shut down cleanly on `SIGINT` and `SIGTERM`. `watch` writes
+each line whole and ends between lines, so a consumer piping `watch --ndjson`
+into a file never sees a truncated JSON value. A reader that stops reading
+partway through a line can: once a stop has been asked for, `watch` waits one
+second for that line to go out, then ends without it.
 
 ## Troubleshooting
 

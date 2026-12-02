@@ -1,0 +1,135 @@
+# Source of truth for .github/workflows/npm.yml in the PUBLIC repo,
+# pimlabs/agentop. It lives here, outside .github/workflows, so it never runs in
+# agentop-src; release.yml's sync job copies it into place before every release
+# (decisions 3.49).
+#
+# npm is published from the public repo because trusted publishing requires a
+# package's repository.url to match the repository that publishes it exactly,
+# and all seven packages point at pimlabs/agentop, which is the link a user on
+# npm needs. Publishing from here needs no stored token, and because this repo
+# is public npm also attaches provenance.
+name: npm
+
+on:
+  # goreleaser uploads every archive to a draft and publishes it last, so by the
+  # time this fires the archives below are already downloadable.
+  release:
+    types: [published]
+  # For a release whose npm publish failed, for example before the trusted
+  # publishers were configured. Safe to run any number of times. Only tags
+  # released after decisions 3.49 carry packaging/npm; an older one stops at
+  # the first step with a message rather than failing halfway.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Binary release tag to publish, for example v0.15.3"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    # The extension's releases live in this repo too, as vscode-v* tags, and
+    # they have nothing for npm.
+    if: startsWith(github.event.release.tag_name || inputs.tag, 'v') && !startsWith(github.event.release.tag_name || inputs.tag, 'vscode-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The OIDC token npm exchanges for a short-lived publish credential.
+      id-token: write
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      # The tag, not main: release.yml syncs packaging/npm before goreleaser
+      # creates the release, so the tag holds this release's package files.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: This tag carries the npm package files
+        run: |
+          if [ ! -f packaging/npm/agentop/package.json ]; then
+            echo "::error::$TAG predates publishing npm from this repo, so its tag has no packaging/npm (decisions 3.49 in agentop-src). Publish a release tagged after that change instead."
+            exit 1
+          fi
+
+      # No registry-url: it writes an .npmrc expecting NODE_AUTH_TOKEN, and
+      # there is deliberately no token to give it.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      # Trusted publishing needs npm 11.5.1 or later, and Node 22 ships npm 10.
+      - run: npm install -g npm@latest
+
+      - name: Download the release archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern '*.tar.gz' --pattern '*.zip'
+          ls -l dist
+
+      - name: Place binaries into platform packages
+        run: |
+          set -eu
+          version="${TAG#v}"
+          declare -A targets=(
+            [darwin-amd64]=darwin-x64
+            [darwin-arm64]=darwin-arm64
+            [linux-amd64]=linux-x64
+            [linux-arm64]=linux-arm64
+            [windows-amd64]=win32-x64
+            [windows-arm64]=win32-arm64
+          )
+          for gopair in "${!targets[@]}"; do
+            goos="${gopair%-*}"
+            goarch="${gopair#*-}"
+            npmdir="packaging/npm/platform/${targets[$gopair]}"
+            mkdir -p "$npmdir/bin"
+            if [ "$goos" = "windows" ]; then
+              (cd "$npmdir/bin" && unzip -o "$GITHUB_WORKSPACE/dist/agentop_${version}_${goos}_${goarch}.zip" agentop.exe)
+            else
+              (cd "$npmdir/bin" && tar -xzf "$GITHUB_WORKSPACE/dist/agentop_${version}_${goos}_${goarch}.tar.gz" agentop)
+            fi
+          done
+
+      - name: Pin package versions to the release tag
+        run: |
+          set -eu
+          version="${TAG#v}"
+          for pkg in packaging/npm/platform/*/package.json packaging/npm/agentop/package.json; do
+            PKG="$pkg" VERSION="$version" node -e '
+              const fs = require("fs");
+              const p = JSON.parse(fs.readFileSync(process.env.PKG, "utf8"));
+              p.version = process.env.VERSION;
+              for (const dep of Object.keys(p.optionalDependencies || {})) {
+                p.optionalDependencies[dep] = process.env.VERSION;
+              }
+              fs.writeFileSync(process.env.PKG, JSON.stringify(p, null, 2) + "\n");
+            '
+          done
+
+      # Platform packages first: the thin package's optionalDependencies pin
+      # exact versions that must already exist on the registry. Each publish
+      # skips a version npm already has, so a run that failed halfway finishes
+      # the set when it is run again.
+      - name: Publish platform packages, then the thin package
+        run: |
+          set -eu
+          version="${TAG#v}"
+          # npm publishes under "latest" unless told otherwise, whatever the
+          # version says, so an rc would become what every install picks.
+          dist_tag=latest
+          case "$version" in *-*) dist_tag=next ;; esac
+          for dir in packaging/npm/platform/*/ packaging/npm/agentop/; do
+            name=$(node -p "require('./${dir}package.json').name")
+            if npm view "${name}@${version}" version >/dev/null 2>&1; then
+              echo "${name}@${version} is already on npm, skipping"
+              continue
+            fi
+            (cd "$dir" && npm publish --access public --tag "$dist_tag")
+          done

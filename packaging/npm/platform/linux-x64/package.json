@@ -1,0 +1,13 @@
+{
+  "name": "@pimlabs/agentop-linux-x64",
+  "version": "0.0.0-dev",
+  "description": "agentop prebuilt binary for linux/amd64 (do not install directly, it's an optionalDependency of @pimlabs/agentop)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pimlabs/agentop.git"
+  },
+  "os": ["linux"],
+  "cpu": ["x64"],
+  "files": ["bin"]
+}

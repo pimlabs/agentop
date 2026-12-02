@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "snapshot.schema.json",
+  "title": "SnapshotMsg, schemaVersion 2",
+  "description": "The full current state for a watch target, sent once right after hello. Exactly one of runs and run is set, matching target: \"list\" carries runs, \"run\" carries run.",
+  "type": "object",
+  "properties": {
+    "v": { "type": "integer", "const": 2 },
+    "type": { "type": "string", "const": "snapshot" },
+    "target": { "type": "string", "enum": ["list", "run"] },
+    "at": { "type": "string", "description": "RFC 3339 UTC." },
+    "runs": { "type": "array", "items": { "$ref": "wire.schema.json#/$defs/RunListItem" } },
+    "run": { "$ref": "wire.schema.json#/$defs/RunDetail" },
+    "scope": {
+      "$ref": "wire.schema.json#/$defs/ScopeView",
+      "description": "Rides on a list-target message only, and only under --project."
+    }
+  },
+  "required": ["v", "type", "target", "at"],
+  "additionalProperties": true
+}

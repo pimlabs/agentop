@@ -1,0 +1,27 @@
+{
+  "name": "@pimlabs/agentop",
+  "version": "0.0.0-dev",
+  "description": "Read-only TUI to watch Claude Code multi-agent workflows live",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pimlabs/agentop.git"
+  },
+  "bin": {
+    "agentop": "bin/agentop.js"
+  },
+  "files": ["bin"],
+  "os": ["darwin", "linux", "win32"],
+  "cpu": ["x64", "arm64"],
+  "engines": {
+    "node": ">=16"
+  },
+  "optionalDependencies": {
+    "@pimlabs/agentop-darwin-x64": "0.0.0-dev",
+    "@pimlabs/agentop-darwin-arm64": "0.0.0-dev",
+    "@pimlabs/agentop-linux-x64": "0.0.0-dev",
+    "@pimlabs/agentop-linux-arm64": "0.0.0-dev",
+    "@pimlabs/agentop-win32-x64": "0.0.0-dev",
+    "@pimlabs/agentop-win32-arm64": "0.0.0-dev"
+  }
+}

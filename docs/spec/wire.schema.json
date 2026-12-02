@@ -1,0 +1,173 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "wire.schema.json",
+  "title": "agentop wire types, schemaVersion 2",
+  "description": "Definitions for the struct types that ride inside more than one document: internal/jsonout/types.go is the source, and testdata/contract/keys.json is what this file is checked against (internal/jsonout/spec_test.go). A field not covered here that keys.json knows about, or the reverse, fails that test rather than drifting quietly.",
+  "$defs": {
+    "AgentView": {
+      "type": "object",
+      "description": "One agent, nested under RunDetail.agents. Carries its own v: the version marker rides on the object a consumer decodes as a unit, not on the run holding it.",
+      "properties": {
+        "v": { "type": "integer", "const": 2 },
+        "id": { "type": "string" },
+        "description": { "type": "string" },
+        "label": { "type": "string" },
+        "workflowLabel": { "type": "string" },
+        "model": { "type": "string" },
+        "agentType": { "type": "string" },
+        "depth": { "type": "integer" },
+        "phase": { "type": "integer" },
+        "phaseTitle": { "type": "string" },
+        "state": { "type": "string" },
+        "done": { "type": "boolean" },
+        "failed": { "type": "boolean" },
+        "tools": { "type": "integer" },
+        "outTokens": { "type": "integer" },
+        "inTokens": { "type": "integer" },
+        "cacheReadTokens": { "type": "integer" },
+        "cacheCreationTokens": { "type": "integer" },
+        "start": { "type": "string", "description": "RFC 3339 UTC. Absent while the agent has not written yet." },
+        "last": { "type": "string", "description": "RFC 3339 UTC. Absent while the agent has not written yet." },
+        "durationMs": { "type": "integer" },
+        "idleMs": { "type": "integer" },
+        "activity": { "type": "string" },
+        "attention": { "type": "array", "items": { "type": "string" } },
+        "degraded": { "type": "boolean" },
+        "prompt": { "type": "string", "description": "Withheld when the enclosing run was fetched with brief." },
+        "result": { "type": "string", "description": "Withheld when the enclosing run was fetched with brief." },
+        "timeline": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/TimelineGroupView" },
+          "description": "Withheld when the enclosing run was fetched with brief."
+        },
+        "lastText": { "type": "string", "description": "Withheld when the enclosing run was fetched with brief." }
+      },
+      "required": [
+        "v", "id", "description", "label", "workflowLabel", "model", "agentType",
+        "depth", "phase", "phaseTitle", "state", "done", "failed", "tools",
+        "outTokens", "inTokens", "cacheReadTokens", "cacheCreationTokens",
+        "durationMs", "idleMs", "activity", "attention", "degraded"
+      ],
+      "additionalProperties": true
+    },
+    "TimelineGroupView": {
+      "type": "object",
+      "description": "One run of consecutive calls to the same tool. Carries no v: it never travels except nested inside an AgentView.",
+      "properties": {
+        "tool": { "type": "string" },
+        "count": { "type": "integer" },
+        "errors": { "type": "integer" },
+        "items": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["tool", "count", "errors", "items"],
+      "additionalProperties": true
+    },
+    "TokenTotals": {
+      "type": "object",
+      "description": "Four token counters, never pre-summed. A cache read is billed at a fraction of fresh input, so summing them on the producing side would throw away a distinction a consumer cannot recover.",
+      "properties": {
+        "out": { "type": "integer" },
+        "in": { "type": "integer" },
+        "cacheRead": { "type": "integer" },
+        "cacheCreation": { "type": "integer" }
+      },
+      "required": ["out", "in", "cacheRead", "cacheCreation"],
+      "additionalProperties": true
+    },
+    "ModelTotals": {
+      "type": "object",
+      "description": "One model family's share of a run. model is the full slug reported (e.g. \"sonnet-5\"), never folded into a family.",
+      "properties": {
+        "model": { "type": "string" },
+        "agents": { "type": "integer" },
+        "outTokens": { "type": "integer" }
+      },
+      "required": ["model", "agents", "outTokens"],
+      "additionalProperties": true
+    },
+    "ScopeView": {
+      "type": "object",
+      "description": "Present only when the request narrowed to one project. total is how many runs exist outside that narrowing, so total minus the list length is what was hidden.",
+      "properties": {
+        "project": { "type": "string" },
+        "total": { "type": "integer" }
+      },
+      "required": ["project", "total"],
+      "additionalProperties": true
+    },
+    "RunListItem": {
+      "type": "object",
+      "description": "One run in the runs list and in a list-target watch message, without its agents.",
+      "properties": {
+        "v": { "type": "integer", "const": 2 },
+        "id": { "type": "string" },
+        "kind": { "type": "string", "enum": ["workflow", "task_agents"] },
+        "project": { "type": "string" },
+        "session": { "type": "string" },
+        "modTime": { "type": "string" },
+        "projectName": { "type": "string" },
+        "title": { "type": "string" },
+        "sessionTitle": { "type": "string" },
+        "hasJournal": { "type": "boolean" },
+        "started": { "type": "integer" },
+        "results": { "type": "integer" },
+        "running": { "type": "integer" },
+        "finished": { "type": "boolean" },
+        "agentCount": { "type": "integer" },
+        "tokens": { "$ref": "#/$defs/TokenTotals" },
+        "models": { "type": "array", "items": { "$ref": "#/$defs/ModelTotals" } },
+        "durationMs": { "type": "integer" },
+        "attention": { "type": "array", "items": { "type": "string" } },
+        "attentionCount": { "type": "integer" },
+        "degraded": { "type": "boolean" },
+        "stale": { "type": "boolean" },
+        "liveness": { "type": "string", "enum": ["live", "orphan", "unknown"] }
+      },
+      "required": [
+        "v", "id", "kind", "project", "session", "modTime", "projectName",
+        "title", "sessionTitle", "hasJournal", "started", "results", "running",
+        "finished", "agentCount", "tokens", "models", "durationMs", "attention",
+        "attentionCount", "degraded", "stale", "liveness"
+      ],
+      "additionalProperties": true
+    },
+    "RunDetail": {
+      "type": "object",
+      "description": "One run in full: everything RunListItem has, plus agents. The four transcript-sized fields on each agent (prompt, result, timeline, lastText) are withheld when brief is true; brief itself is always present so a consumer can tell that apart from an agent that genuinely produced none.",
+      "properties": {
+        "v": { "type": "integer", "const": 2 },
+        "id": { "type": "string" },
+        "kind": { "type": "string", "enum": ["workflow", "task_agents"] },
+        "project": { "type": "string" },
+        "session": { "type": "string" },
+        "modTime": { "type": "string" },
+        "projectName": { "type": "string" },
+        "title": { "type": "string" },
+        "sessionTitle": { "type": "string" },
+        "hasJournal": { "type": "boolean" },
+        "started": { "type": "integer" },
+        "results": { "type": "integer" },
+        "running": { "type": "integer" },
+        "finished": { "type": "boolean" },
+        "agentCount": { "type": "integer" },
+        "tokens": { "$ref": "#/$defs/TokenTotals" },
+        "models": { "type": "array", "items": { "$ref": "#/$defs/ModelTotals" } },
+        "durationMs": { "type": "integer" },
+        "attention": { "type": "array", "items": { "type": "string" } },
+        "attentionCount": { "type": "integer" },
+        "degraded": { "type": "boolean" },
+        "stale": { "type": "boolean" },
+        "liveness": { "type": "string", "enum": ["live", "orphan", "unknown"] },
+        "brief": { "type": "boolean" },
+        "agents": { "type": "array", "items": { "$ref": "#/$defs/AgentView" } }
+      },
+      "required": [
+        "v", "id", "kind", "project", "session", "modTime", "projectName",
+        "title", "sessionTitle", "hasJournal", "started", "results", "running",
+        "finished", "agentCount", "tokens", "models", "durationMs", "attention",
+        "attentionCount", "degraded", "stale", "liveness", "brief", "agents"
+      ],
+      "additionalProperties": true
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tick.schema.json",
+  "title": "TickMsg, schemaVersion 2",
+  "description": "A heartbeat sent whenever nothing changed for at least the stream's interval, so a consumer can tell a quiet workflow apart from a dead agentop process.",
+  "type": "object",
+  "properties": {
+    "v": { "type": "integer", "const": 2 },
+    "type": { "type": "string", "const": "tick" },
+    "at": { "type": "string", "description": "RFC 3339 UTC." }
+  },
+  "required": ["v", "type", "at"],
+  "additionalProperties": true
+}

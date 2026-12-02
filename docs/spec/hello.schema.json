@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "hello.schema.json",
+  "title": "HelloMsg, schemaVersion 2",
+  "description": "Always the first line of an NDJSON watch stream, over `agentop watch --ndjson` or `GET /events`. binaryVersion and schemaVersion are reported separately: the two evolve on different clocks. capabilities is never omitted; an empty array means this stream takes no control commands.",
+  "type": "object",
+  "properties": {
+    "v": { "type": "integer", "const": 2 },
+    "type": { "type": "string", "const": "hello" },
+    "binaryVersion": { "type": "string" },
+    "schemaVersion": { "type": "integer", "const": 2 },
+    "roots": { "type": "array", "items": { "type": "string" } },
+    "capabilities": { "type": "array", "items": { "type": "string" } }
+  },
+  "required": ["v", "type", "binaryVersion", "schemaVersion", "roots", "capabilities"],
+  "additionalProperties": true
+}

@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "runs.schema.json",
+  "title": "RunsOutput, schemaVersion 2",
+  "description": "The whole body of `agentop runs --json` and of `GET /runs`. Unknown top-level or nested keys are allowed on purpose: fields are additive within a schemaVersion, so a consumer must ignore what it does not recognize rather than reject the document.",
+  "type": "object",
+  "properties": {
+    "v": { "type": "integer", "const": 2 },
+    "type": { "type": "string", "const": "runs" },
+    "generatedAt": { "type": "string", "description": "RFC 3339 UTC." },
+    "runs": { "type": "array", "items": { "$ref": "wire.schema.json#/$defs/RunListItem" } },
+    "scope": {
+      "$ref": "wire.schema.json#/$defs/ScopeView",
+      "description": "Present only when the request was narrowed with --project."
+    }
+  },
+  "required": ["v", "type", "generatedAt", "runs"],
+  "additionalProperties": true
+}

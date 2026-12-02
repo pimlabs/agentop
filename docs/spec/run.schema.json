@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "run.schema.json",
+  "title": "ShowOutput, schemaVersion 2",
+  "description": "The whole body of `agentop show <runid> --json` and of `GET /runs/{id}`. This is also the brief-detail document: --brief and ?brief=true send the identical shape with run.brief set to true and each agent's prompt, result, timeline and lastText withheld, which this schema already expresses through the four fields being optional rather than through a second schema. See docs/spec/README.md.",
+  "type": "object",
+  "properties": {
+    "v": { "type": "integer", "const": 2 },
+    "type": { "type": "string", "const": "show" },
+    "generatedAt": { "type": "string", "description": "RFC 3339 UTC." },
+    "run": { "$ref": "wire.schema.json#/$defs/RunDetail" }
+  },
+  "required": ["v", "type", "generatedAt", "run"],
+  "additionalProperties": true
+}

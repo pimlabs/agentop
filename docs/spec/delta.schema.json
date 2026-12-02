@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "delta.schema.json",
+  "title": "DeltaMsg, schemaVersion 2",
+  "description": "A changed full state for a watch target, same shape as SnapshotMsg. The whole current state is resent rather than a field-level diff, so decoding a delta needs no history from earlier messages.",
+  "type": "object",
+  "properties": {
+    "v": { "type": "integer", "const": 2 },
+    "type": { "type": "string", "const": "delta" },
+    "target": { "type": "string", "enum": ["list", "run"] },
+    "at": { "type": "string", "description": "RFC 3339 UTC." },
+    "runs": { "type": "array", "items": { "$ref": "wire.schema.json#/$defs/RunListItem" } },
+    "run": { "$ref": "wire.schema.json#/$defs/RunDetail" },
+    "scope": {
+      "$ref": "wire.schema.json#/$defs/ScopeView",
+      "description": "Rides on a list-target message only, and only under --project."
+    }
+  },
+  "required": ["v", "type", "target", "at"],
+  "additionalProperties": true
+}

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "gone.schema.json",
+  "title": "GoneMsg, schemaVersion 2",
+  "description": "Reports that a run this stream was tracking is no longer on disk. It never ends the stream: polling and ticking continue after this message.",
+  "type": "object",
+  "properties": {
+    "v": { "type": "integer", "const": 2 },
+    "type": { "type": "string", "const": "gone" },
+    "at": { "type": "string", "description": "RFC 3339 UTC." },
+    "runId": { "type": "string" }
+  },
+  "required": ["v", "type", "at", "runId"],
+  "additionalProperties": true
+}
