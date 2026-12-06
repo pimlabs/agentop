@@ -1,0 +1,411 @@
+# Source of truth for .github/workflows/publish.yml in the PUBLIC repo,
+# pimlabs/agentop. It lives in agentop-src outside .github/workflows so it never
+# runs there. No release writes it: GITHUB_TOKEN cannot push a workflow file,
+# and no stored secret carries Workflows: write. The owner pushes it with
+# `make publish-workflow`, and a binary release stops before any write while
+# the copy on main differs from the staged one (decisions 3.57).
+#
+# Every public write agentop makes happens in the `publish` job below, behind
+# one approval in the `release` environment: the public files on main, the
+# GitHub Release, the Homebrew cask and the seven npm packages. No project
+# dependency runs here: the builds happened in agentop-src, which holds no
+# public-write credential. Third-party code still runs in `publish` next to its
+# credentials, and that is an accepted exception, not an absence (decisions
+# 3.57): the npm CLI, integrity-pinned below, plus Node and GitHub's own
+# actions. id-token: write is job-wide, so every step here can mint the OIDC
+# token, not only the npm ones.
+name: publish
+run-name: "publish ${{ inputs.tag }} from agentop-src run ${{ inputs.source_run }}, SHA256SUMS ${{ inputs.sha256sums }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to publish, for example v0.16.0 or vscode-v0.9.0"
+        required: true
+        type: string
+      source_run:
+        description: "Id of the agentop-src run that staged it, printed in that run's summary"
+        required: true
+        type: string
+      sha256sums:
+        description: "sha256 of the staged SHA256SUMS, printed in that run's summary"
+        required: true
+        type: string
+
+permissions: {}
+
+# One publish at a time: two runs would race on main and on the release.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  # Fails a malformed dispatch before anyone is asked to approve it.
+  plan:
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      kind: ${{ steps.plan.outputs.kind }}
+      version: ${{ steps.plan.outputs.version }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      workflow: ${{ steps.plan.outputs.workflow }}
+    steps:
+      - id: plan
+        env:
+          TAG: ${{ inputs.tag }}
+          RUN: ${{ inputs.source_run }}
+          SUMS: ${{ inputs.sha256sums }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN" =~ ^[0-9]+$ ]] || { echo "::error::source_run must be a numeric run id"; exit 1; }
+          [[ "$SUMS" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::sha256sums must be 64 lowercase hex digits"; exit 1; }
+          if [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$ ]]; then
+            kind=binary workflow=.github/workflows/release.yml
+          elif [[ "$TAG" =~ ^vscode-v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            kind=vscode workflow=.github/workflows/release-vscode.yml
+          else
+            echo "::error::$TAG is neither vX.Y.Z[-pre] nor vscode-vX.Y.Z"; exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+          prerelease=false
+          [[ "$version" == *-* ]] && prerelease=true
+          {
+            echo "kind=$kind"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+            echo "workflow=$workflow"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "## Approving this publishes $TAG ($kind, prerelease: $prerelease)"
+            echo
+            echo "Staged by https://github.com/pimlabs/agentop-src/actions/runs/$RUN"
+            echo
+            echo "SHA256SUMS digest this run will accept: \`$SUMS\`"
+            echo
+            echo "Approve only a run you started, for a tag you pushed, and only if the"
+            echo "digest above is the one that agentop-src run printed. After approval,"
+            echo "\"Verify what was staged\" refuses any other staging before a write."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: plan
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 45
+    permissions:
+      # GITHUB_TOKEN creates the release. A release it creates starts no other
+      # workflow, which is why npm is published here and not on release events.
+      contents: write
+      # The OIDC token npm trusted publishing exchanges for a publish credential.
+      id-token: write
+    env:
+      TAG: ${{ inputs.tag }}
+      RUN: ${{ inputs.source_run }}
+      WANT_SUMS: ${{ inputs.sha256sums }}
+      KIND: ${{ needs.plan.outputs.kind }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+      SRC_WORKFLOW: ${{ needs.plan.outputs.workflow }}
+    steps:
+      - name: The source run is a finished, green tag run of the right workflow
+        env:
+          GH_TOKEN: ${{ secrets.SRC_ARTIFACTS_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api "repos/pimlabs/agentop-src/actions/runs/$RUN" > "$RUNNER_TEMP/run.json"
+          if ! jq -e --arg tag "$TAG" --arg wf "$SRC_WORKFLOW" \
+              '.event == "push" and .head_branch == $tag and .path == $wf
+               and .status == "completed" and .conclusion == "success"' \
+              "$RUNNER_TEMP/run.json" > /dev/null; then
+            echo "::error::run $RUN is not a green $SRC_WORKFLOW run for $TAG"
+            jq '{event, head_branch, path, status, conclusion}' "$RUNNER_TEMP/run.json"
+            exit 1
+          fi
+          echo "SRC_COMMIT=$(jq -r .head_sha "$RUNNER_TEMP/run.json")" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-staging
+          path: staging
+          github-token: ${{ secrets.SRC_ARTIFACTS_TOKEN }}
+          repository: pimlabs/agentop-src
+          run-id: ${{ inputs.source_run }}
+
+      # A.1: nothing is published until every archive matches checksums.txt.
+      - name: Verify what was staged
+        working-directory: staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The staging must be the one the owner dispatched and approved, which
+          # also catches a re-run of the source run that restaged other bytes.
+          have_sums=$(sha256sum SHA256SUMS | cut -d' ' -f1)
+          if [ "$have_sums" != "$WANT_SUMS" ]; then
+            echo "::error::staged SHA256SUMS is $have_sums, the dispatch named $WANT_SUMS. Nothing was published."
+            exit 1
+          fi
+          sha256sum --strict -c SHA256SUMS
+          [ "$(find . -type f ! -name SHA256SUMS | wc -l)" -eq "$(wc -l < SHA256SUMS)" ] ||
+            { echo "::error::staging holds a file SHA256SUMS does not list"; exit 1; }
+          jq -e --arg tag "$TAG" --arg kind "$KIND" --arg commit "$SRC_COMMIT" --arg run "$RUN" \
+            '.format == 1 and .tag == $tag and .kind == $kind and .commit == $commit and .source_run == $run' \
+            manifest.json > /dev/null || { echo "::error::manifest.json does not describe this dispatch"; cat manifest.json; exit 1; }
+          if [ "$KIND" = binary ]; then
+            (cd dist && sha256sum --strict -c checksums.txt)
+            [ "$(wc -l < dist/checksums.txt)" -eq 6 ] && [ "$(find dist -type f | wc -l)" -eq 7 ] ||
+              { echo "::error::expected six archives and checksums.txt"; exit 1; }
+            mkdir -p "$RUNNER_TEMP/pub"
+            tar -C "$RUNNER_TEMP/pub" -xf public.tar
+            # The workflow running now must be the one this release carries.
+            running=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/workflows/publish.yml?ref=${GITHUB_SHA}" --jq .sha)
+            staged=$(git hash-object "$RUNNER_TEMP/pub/tree/workflows/publish.yml")
+            if [ "$running" != "$staged" ]; then
+              echo "::error::publish.yml on main is not the one $TAG carries. Run 'make publish-workflow' in agentop-src at $TAG, then dispatch again. Nothing was published."
+              exit 1
+            fi
+          fi
+          echo "SHA256SUMS digest: \`$(sha256sum SHA256SUMS | cut -d' ' -f1)\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # A binary tag older than the newest stable release would move public
+      # main, the cask and npm's latest back, so it stops here, before any
+      # write. A hotfix below an open prerelease line is newer than every
+      # stable release, so it still passes.
+      - name: Not older than the newest stable release
+        if: env.KIND == 'binary'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          newest=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+              --limit 100 --json tagName --jq '.[].tagName' |
+            { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n1)
+          echo "newest stable release: ${newest:-none}"
+          if [ -z "$newest" ]; then exit 0; fi
+          base="${VERSION%%-*}"
+          have="${newest#v}"
+          if [ "$base" = "$have" ]; then
+            # The same version: a re-run of that release is fine, its
+            # prerelease is older.
+            if [ "$PRERELEASE" = false ]; then exit 0; fi
+          elif [ "$(printf '%s\n' "$base" "$have" | sort -V | tail -n1)" = "$base" ]; then
+            exit 0
+          fi
+          echo "::error::$TAG is older than $newest, the newest stable release. Publishing it would move public main, the cask and npm back; release the next version instead. Nothing was published."
+          exit 1
+
+      # Before the release, not after (decisions 3.49): the public tag is created
+      # at the commit this step pushes, so each tag holds its own release's
+      # README, scripts and packaging/npm.
+      - name: Sync the published files to main
+        id: sync
+        if: env.KIND == 'binary'
+        env:
+          # This job's own token: contents: write, gone when the job ends. It
+          # cannot touch .github/workflows, and the sync never needs it to.
+          PUSH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git clone --quiet --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$RUNNER_TEMP/public"
+          tree="$RUNNER_TEMP/pub/tree"
+          cd "$RUNNER_TEMP/public"
+          paths=()
+          while read -r type p; do
+            case "$type" in
+              file) mkdir -p "$(dirname "$p")"; cp "$tree/$p" "$p"; paths+=("$p") ;;
+              dir) mkdir -p "$p"; rsync -a --delete "$tree/$p/" "$p/"; paths+=("$p") ;;
+              workflow) ;; # checked equal to main before any write, above
+              *) echo "::error::unknown entry $type in paths.txt"; exit 1 ;;
+            esac
+          done < "$RUNNER_TEMP/pub/paths.txt"
+          if [ -n "$(git status --porcelain -- "${paths[@]}")" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add -A -- "${paths[@]}"
+            git commit --quiet -m "chore: sync published files from ${TAG}"
+            auth=$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)
+            echo "::add-mask::$auth"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push --quiet origin HEAD:main
+          else
+            echo "nothing changed in: ${paths[*]}"
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # Draft first, every asset attached, digests checked, then published, so
+      # the release is complete the moment anyone can see it, and immutable
+      # releases accept it. Re-running finishes a draft and only checks a
+      # published release; it never changes one.
+      - name: Create, fill and publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ steps.sync.outputs.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$KIND" = binary ]; then
+            dir=staging/dist; title="$TAG"
+            mapfile -t assets < <(find "$dir" -type f | sort)
+            if [ "$PRERELEASE" = true ]; then flags=(--prerelease --latest=false); else flags=(--latest); fi
+          else
+            dir=staging; title="VS Code extension ${VERSION}"
+            assets=("$dir/agentop-${VERSION}.vsix")
+            flags=(--latest=false)
+          fi
+          state=$(gh release view "$TAG" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo none)
+          echo "release $TAG: $state"
+          case "$state" in
+            none) gh release create "$TAG" --draft --target "$TARGET" --title "$title" \
+                    --notes-file staging/notes.md "${flags[@]}" "${assets[@]}" ;;
+            draft) gh release upload "$TAG" --clobber "${assets[@]}" ;;
+            published) ;;
+          esac
+          id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          gh api "repos/${GITHUB_REPOSITORY}/releases/$id" \
+            --jq '.assets[] | "\(.digest | sub("^sha256:"; ""))  \(.name)"' | sort > "$RUNNER_TEMP/have"
+          (cd "$(dirname "${assets[0]}")" && for a in "${assets[@]}"; do sha256sum "$(basename "$a")"; done) | sort > "$RUNNER_TEMP/want"
+          if ! diff -u "$RUNNER_TEMP/want" "$RUNNER_TEMP/have"; then
+            echo "::error::the release's assets are not exactly the staged ones"; exit 1
+          fi
+          if [ "$state" != published ]; then
+            gh release edit "$TAG" --draft=false "${flags[@]}"
+          fi
+
+      # Stable binary releases only: brew users are never moved to a prerelease.
+      # The contents API compares blob hashes, so a re-run that finds the same
+      # cask writes nothing.
+      - name: Update the Homebrew cask
+        if: env.KIND == 'binary' && env.PRERELEASE == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.TAP_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          path=Casks/agentop.rb
+          # gh prints a 404's error body on stdout, so a failed lookup is reset
+          # to absent; if the file does exist, the PUT without a sha fails.
+          have=$(gh api "repos/pimlabs/homebrew-tap/contents/$path" --jq .sha 2>/dev/null) || have=""
+          want=$(git hash-object staging/agentop.rb)
+          if [ "$have" = "$want" ]; then echo "the tap already has this cask"; exit 0; fi
+          args=(-f message="agentop ${VERSION}" -f content="$(base64 -w0 staging/agentop.rb)")
+          [ -n "$have" ] && args+=(-f sha="$have")
+          gh api -X PUT "repos/pimlabs/homebrew-tap/contents/$path" "${args[@]}" --jq .commit.sha
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: env.KIND == 'binary'
+        with:
+          node-version: "22.22.2"
+          package-manager-cache: false
+
+      # Trusted publishing needs npm 11.5.1 or later, and Node 22 ships npm 10.
+      # This CLI runs in the job that holds every credential, so it is pinned by
+      # content, not only by version: the tarball must match the registry's
+      # sha512 integrity recorded here, and it installs offline with no scripts.
+      # npm bundles all of its dependencies, so nothing else is fetched.
+      # Bump both lines together: npm view npm@<v> dist.integrity
+      - name: Install the pinned npm
+        if: env.KIND == 'binary'
+        env:
+          NPM_CLI_VERSION: 11.20.0
+          NPM_CLI_INTEGRITY: sha512-dF3EDFwbYN+N5RUip+ZYDe0NeURK5BgqKOcvT1iNtUYhTMTl0FwWhBuXrS7KtXyduqyTMS5aaQaregnHDAxNgw==
+        run: |
+          set -euo pipefail
+          tgz="$RUNNER_TEMP/npm-${NPM_CLI_VERSION}.tgz"
+          curl -fsSL -o "$tgz" "https://registry.npmjs.org/npm/-/npm-${NPM_CLI_VERSION}.tgz"
+          have="sha512-$(openssl dgst -sha512 -binary "$tgz" | base64 -w0)"
+          if [ "$have" != "$NPM_CLI_INTEGRITY" ]; then
+            echo "::error::npm ${NPM_CLI_VERSION} tarball does not match its pinned integrity"; exit 1
+          fi
+          npm install -g --offline --ignore-scripts --no-audit --no-fund "$tgz"
+          hash -r
+          test "$(npm --version)" = "$NPM_CLI_VERSION"
+
+      # Platform packages first: the thin package's optionalDependencies pin
+      # versions that must already exist. A version npm already has is skipped,
+      # after checking it holds the same bytes, so a re-run finishes the set.
+      - name: Publish the seven npm packages
+        if: env.KIND == 'binary'
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/npm"
+          cp -R "$RUNNER_TEMP/pub/tree/packaging/npm" "$work"
+          declare -A targets=(
+            [darwin_amd64]=darwin-x64 [darwin_arm64]=darwin-arm64
+            [linux_amd64]=linux-x64 [linux_arm64]=linux-arm64
+            [windows_amd64]=win32-x64 [windows_arm64]=win32-arm64
+          )
+          for pair in "${!targets[@]}"; do
+            bin="$work/platform/${targets[$pair]}/bin"
+            mkdir -p "$bin"
+            case "$pair" in
+              windows_*) unzip -o -q "staging/dist/agentop_${VERSION}_${pair}.zip" agentop.exe -d "$bin" ;;
+              *) tar -xzf "staging/dist/agentop_${VERSION}_${pair}.tar.gz" -C "$bin" agentop ;;
+            esac
+          done
+          for pkg in "$work"/platform/*/package.json "$work"/agentop/package.json; do
+            PKG="$pkg" node -e '
+              const fs = require("fs");
+              const p = JSON.parse(fs.readFileSync(process.env.PKG, "utf8"));
+              p.version = process.env.VERSION;
+              for (const d of Object.keys(p.optionalDependencies || {})) p.optionalDependencies[d] = process.env.VERSION;
+              fs.writeFileSync(process.env.PKG, JSON.stringify(p, null, 2) + "\n");
+            '
+          done
+          dist_tag=latest
+          [ "$PRERELEASE" = true ] && dist_tag=next
+          for dir in "$work"/platform/*/ "$work"/agentop/; do
+            name=$(node -p "require('${dir}package.json').name")
+            local_integrity=$(cd "$dir" && npm pack --dry-run --json --ignore-scripts | node -p 'JSON.parse(require("fs").readFileSync(0))[0].integrity')
+            if remote=$(npm view "${name}@${VERSION}" dist.integrity 2>/dev/null) && [ -n "$remote" ]; then
+              [ "$remote" = "$local_integrity" ] || { echo "::error::${name}@${VERSION} is on npm with different contents"; exit 1; }
+              echo "${name}@${VERSION} is already on npm, skipping"
+              continue
+            fi
+            (cd "$dir" && npm publish --access public --tag "$dist_tag" --ignore-scripts)
+          done
+
+  # Read-only, from the outside, the way a user sees it.
+  verify:
+    needs: [plan, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag }}
+      KIND: ${{ needs.plan.outputs.kind }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: The release downloads and matches its checksums
+        run: |
+          set -euo pipefail
+          test "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false
+          mkdir dl && cd dl
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY"
+          if [ "$KIND" = binary ]; then sha256sum --strict -c checksums.txt; else ls "agentop-${VERSION}.vsix"; fi
+
+      - name: The tap serves this cask
+        if: env.KIND == 'binary' && env.PRERELEASE == 'false'
+        run: |
+          set -euo pipefail
+          gh api repos/pimlabs/homebrew-tap/contents/Casks/agentop.rb --jq .content | base64 -d > agentop.rb
+          grep -qx "  version \"$VERSION\"" agentop.rb
+
+      - name: npm has all seven packages under the right dist-tag
+        if: env.KIND == 'binary'
+        run: |
+          set -euo pipefail
+          names="@pimlabs/agentop"
+          for p in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64; do names="$names @pimlabs/agentop-$p"; done
+          want_tag=latest
+          [ "$PRERELEASE" = true ] && want_tag=next
+          for attempt in $(seq 1 20); do
+            missing=""
+            for n in $names; do
+              [ "$(npm view "$n" "dist-tags.$want_tag" 2>/dev/null)" = "$VERSION" ] || missing="$missing $n"
+            done
+            [ -z "$missing" ] && { echo "all seven at $VERSION under $want_tag"; exit 0; }
+            echo "attempt $attempt/20, still missing:$missing"
+            sleep 30
+          done
+          echo "::error::npm does not show $VERSION under $want_tag for:$missing" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
